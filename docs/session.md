@@ -150,7 +150,7 @@ if !ok {
 }
 ```
 
-The session stores its data as JSON, so `Value` is the method to reach for when you need a specific type. The `Get` method returns the item as JSON decoded it, or `nil` when it's missing, so a number you stored as an `int` comes back from `Get` as a `float64`, and a struct comes back as a `map[string]any`:
+The session stores its data as JSON, so `Value` is the method to reach for when you need a specific type. The `Get` method returns the item as JSON decoded it, or `nil` when it's missing, so a number you stored as an `int` comes back from `Get` as a `float64`, and a struct comes back as a `map[string]any`. A whole number past 2^53, which a `float64` can't hold exactly, such as an ID from another system, comes back as an `int64`, or a `uint64` above an `int64`'s range:
 
 ```go
 status := r.Session().Get("status")

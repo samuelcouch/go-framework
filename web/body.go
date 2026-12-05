@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/internal/scalar"
 )
 
 // readBody reads the body by its content type. A body of any other type,
@@ -241,46 +243,19 @@ func decimalDigits(n int64) int64 {
 	return digits
 }
 
-// jsonNumbers preserves exact integer precision past 2^53 (int64 and uint64)
-// and records the raw JSON token of every number that decodes as float64 so
-// binding and validation never lose precision to shortest-round-trip formatting.
+// jsonNumbers decodes the body's numbers with [scalar.JSONNumbers] and
+// records the text of each that decodes as a float64, so binding and
+// validation never lose precision to shortest-round-trip formatting.
 func (in *input) jsonNumbers() json.Options {
-	return json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
-		if dec.PeekKind() != '0' {
-			return errors.ErrUnsupported
+	return scalar.JSONNumbers(func(path jsontext.Pointer, text string) {
+		if path == "" {
+			return
 		}
-
-		raw, err := dec.ReadValue()
-		if err != nil {
-			return err
+		if in.numberText == nil {
+			in.numberText = map[jsontext.Pointer]string{}
 		}
-		text := string(raw)
-		if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
-			if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
-				*value = integer
-				return nil
-			}
-			if text[0] != '-' {
-				if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
-					*value = unsigned
-					return nil
-				}
-			}
-		}
-
-		number, err := strconv.ParseFloat(text, 64)
-		*value = number
-		if err == nil {
-			if path := dec.StackPointer(); path != "" {
-				if in.numberText == nil {
-					in.numberText = map[jsontext.Pointer]string{}
-				}
-				in.numberText[path] = text
-			}
-		}
-
-		return err
-	}))
+		in.numberText[path] = text
+	})
 }
 
 func (r *Request) readForm() (map[string]any, error) {

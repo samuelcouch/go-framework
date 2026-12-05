@@ -8,8 +8,10 @@
 //	locale, _ := r.Session().Value[string]("locale")
 //
 // Session payloads are encoded as JSON, so values read back with [Session.Get]
-// have their JSON types (numbers as float64, structs as maps). Use
-// [Session.Value] to decode a value back into a concrete Go type.
+// have their JSON types (numbers as float64, structs as maps), except a whole
+// number past 2^53, which is an int64, or a uint64 above int64's range, so it
+// stays exact. Use [Session.Value] to decode a value back into a concrete Go
+// type.
 //
 // Built-in [Store] implementations include [MemoryStore], [FileStore], and
 // [DatabaseStore].
@@ -25,6 +27,7 @@ import (
 	"sync"
 
 	"go.laravel.com/internal/dot"
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/validation"
 )
 
@@ -38,6 +41,10 @@ const (
 // lenient replaces text that isn't UTF-8, which any client can send, rather
 // than failing to encode it.
 var lenient = jsontext.AllowInvalidUTF8(true)
+
+// numbers decodes the session's numbers as a request's JSON body does, so an
+// integer past 2^53, such as an ID from another system, stays exact.
+var numbers = scalar.JSONNumbers(nil)
 
 // Session holds one visitor's session data, flash values, and CSRF token. Keys
 // support dot notation, so "cart.items" addresses the "items" key inside a
@@ -77,7 +84,7 @@ func New(id string, encoded []byte) *Session {
 	}
 
 	s := &Session{id: id}
-	if json.Unmarshal(encoded, &s.payload) != nil {
+	if json.Unmarshal(encoded, &s.payload, numbers) != nil {
 		s.payload = payload{}
 	}
 	if s.payload.Data == nil {
@@ -182,7 +189,7 @@ func decodeValue[T any](value any) (T, bool) {
 	// The session holds only JSON values, so encoding one can't fail.
 	encoded, _ := json.Marshal(value)
 	var typed T
-	if err := json.Unmarshal(encoded, &typed); err != nil {
+	if err := json.Unmarshal(encoded, &typed, numbers); err != nil {
 		return zero, false
 	}
 
@@ -225,7 +232,7 @@ func jsonCopy(value any) any {
 	}
 
 	var decoded any
-	json.Unmarshal(encoded, &decoded)
+	json.Unmarshal(encoded, &decoded, numbers)
 
 	return decoded
 }

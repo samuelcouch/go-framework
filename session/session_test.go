@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -44,6 +45,28 @@ func TestValueConvertsStoredJSONTypes(t *testing.T) {
 	}
 	if _, ok := s.Value[string]("missing"); ok {
 		t.Error("Value of a missing key should report false")
+	}
+}
+
+func TestIntegersPast2To53StayExactAcrossRequests(t *testing.T) {
+	type checkout struct {
+		CartID    int64  `json:"cart_id"`
+		ProductID uint64 `json:"product_id"`
+	}
+	want := checkout{CartID: -1234567890123456789, ProductID: math.MaxUint64}
+	s := session.New("", nil)
+	s.Put("checkout", want)
+	s.FlashInput(map[string]any{"external_id": int64(9007199254740993)})
+
+	next := session.New(s.ID(), s.Encode())
+	if got, ok := next.Value[checkout]("checkout"); got != want {
+		t.Errorf("Value[checkout] = %+v, %v, want %+v", got, ok, want)
+	}
+	if got := next.Get("checkout.cart_id"); got != any(want.CartID) {
+		t.Errorf("Get(checkout.cart_id) = %T %v, want the int64 %d", got, got, want.CartID)
+	}
+	if got, _ := next.OldInput("external_id"); got != any(int64(9007199254740993)) {
+		t.Errorf("OldInput(external_id) = %T %v, want the int64 9007199254740993", got, got)
 	}
 }
 

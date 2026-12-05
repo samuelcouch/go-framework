@@ -3,6 +3,9 @@
 package scalar
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
 	"math"
 	"math/big"
 	"reflect"
@@ -359,4 +362,42 @@ func allASCII(s string) bool {
 
 func pow10(n int) *big.Int {
 	return new(big.Int).Exp(ten, big.NewInt(int64(n)), nil)
+}
+
+// JSONNumbers decodes each JSON number into an any as a float64, except a
+// whole number past 2^53, which a float64 can't hold exactly: that is an
+// int64, or a uint64 above int64's range. Unless floats is nil, it receives
+// the path and text of each number that decodes as a float64.
+func JSONNumbers(floats func(path jsontext.Pointer, text string)) json.Options {
+	return json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
+		if dec.PeekKind() != '0' {
+			return errors.ErrUnsupported
+		}
+
+		raw, err := dec.ReadValue()
+		if err != nil {
+			return err
+		}
+		text := string(raw)
+		if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
+			if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
+				*value = integer
+				return nil
+			}
+			if text[0] != '-' {
+				if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
+					*value = unsigned
+					return nil
+				}
+			}
+		}
+
+		number, err := strconv.ParseFloat(text, 64)
+		*value = number
+		if err == nil && floats != nil {
+			floats(dec.StackPointer(), text)
+		}
+
+		return err
+	}))
 }
