@@ -39,19 +39,23 @@ const (
 // stops in between, the next run that claims one of those tokens finds its
 // owner finished and takes the token over.
 type DatabaseStore struct {
-	conn   *db.DB
+	conn *db.DB
+	// leases is the pool that Renew runs on, so steps can't keep it from
+	// their run's lease by holding all of conn's connections.
+	leases *db.DB
 	prefix string
 }
 
-// NewDatabaseStore constructs a [DatabaseStore] backed by conn.
+// NewDatabaseStore constructs a [DatabaseStore] backed by conn. It renews
+// leases on conn's [db.DB.Apart] pool.
 func NewDatabaseStore(conn *db.DB) *DatabaseStore {
-	return &DatabaseStore{conn: conn}
+	return &DatabaseStore{conn: conn, leases: conn.Apart()}
 }
 
 // WithPrefix returns a copy of s whose table names are prefixed with prefix,
 // such as "app_" for "app_workflow_runs".
 func (s *DatabaseStore) WithPrefix(prefix string) *DatabaseStore {
-	return &DatabaseStore{conn: s.conn, prefix: prefix}
+	return &DatabaseStore{conn: s.conn, leases: s.leases, prefix: prefix}
 }
 
 const (
@@ -551,7 +555,7 @@ func (s *DatabaseStore) SetAttributes(ctx context.Context, id RunID, lease Lease
 
 // Renew implements [Store.Renew].
 func (s *DatabaseStore) Renew(ctx context.Context, id RunID, lease Lease, duration time.Duration) error {
-	renewed, err := s.holding(id, lease).Update(ctx, db.Values{"leased_until": time.Now().Add(duration)})
+	renewed, err := s.holding(id, lease).On(s.leases).Update(ctx, db.Values{"leased_until": time.Now().Add(duration)})
 	if err != nil {
 		return err
 	}

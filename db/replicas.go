@@ -31,6 +31,19 @@ func openWriter(cfg Config, driver Driver) (*sql.DB, Dialect, error) {
 	return pool, dialect, nil
 }
 
+// openApart opens the writer's pool for [DB.Apart], of two connections. A
+// writer of one connection, such as SQLite's :memory:, whose connections are
+// each a database of their own, is its own.
+func openApart(cfg Config, driver Driver, writer *sql.DB) (*sql.DB, error) {
+	if writer.Stats().MaxOpenConnections == 1 {
+		return writer, nil
+	}
+	cfg.MaxConnections = 2
+	pool, _, err := openWriter(cfg, driver)
+
+	return pool, err
+}
+
 // openReaders opens a pool for each of cfg.ReadHosts. An entry with a
 // scheme, such as postgres://reader@replica-1/app, is the replica's URL. Any
 // other entry is a host: cfg.URL with its host replaced, so the replica keeps
@@ -103,6 +116,17 @@ func (d *DB) Writer() *DB {
 		return d
 	}
 	return d.with(func(c *database) { c.readers = nil })
+}
+
+// Apart returns a shallow copy of d that runs every query on the writer, on
+// a pool of two connections of its own, so its queries never wait for the
+// connections that d's other queries hold, such as a queued job's long
+// transaction. The database queue and workflow store renew their leases on
+// it, so a worker keeps them while its jobs hold every connection of d. A
+// writer of one connection, such as SQLite's :memory:, has no other pool.
+// Closing d closes Apart's pool.
+func (d *DB) Apart() *DB {
+	return d.with(func(c *database) { c.pool, c.readers = c.apart, nil })
 }
 
 // Writer returns a copy of ctx bound to its database connection's primary

@@ -285,6 +285,8 @@ type DB struct {
 // A database is what a pool shares with every transaction on it.
 type database struct {
 	pool *sql.DB
+	// apart is the writer's pool for [DB.Apart].
+	apart *sql.DB
 	// readers are the read replicas' pools, or none.
 	readers  []*sql.DB
 	sticky   bool
@@ -344,14 +346,20 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 			if err != nil {
 				return nil, err
 			}
-			readers, err := openReaders(cfg, driver)
+			apart, err := openApart(cfg, driver, pool)
 			if err != nil {
 				_ = pool.Close()
+				return nil, err
+			}
+			readers, err := openReaders(cfg, driver)
+			if err != nil {
+				closeAll([]*sql.DB{pool, apart})
 				return nil, err
 			}
 
 			d := &DB{database: &database{
 				pool:                pool,
+				apart:               apart,
 				readers:             readers,
 				sticky:              len(readers) > 0 && cfg.Sticky == config.StickyAfterWrites,
 				dialect:             dialect,
@@ -409,7 +417,7 @@ func (d *DB) Close() error {
 	if d.pool == nil || d.tx != nil {
 		return nil
 	}
-	errs := []error{d.preparing.Close(), d.pool.Close()}
+	errs := []error{d.preparing.Close(), d.pool.Close(), d.apart.Close()}
 	for _, reader := range d.readers {
 		errs = append(errs, reader.Close())
 	}

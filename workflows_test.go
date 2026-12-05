@@ -1019,6 +1019,45 @@ func TestAWorkerAdvancesARunThroughTheDatabaseQueue(t *testing.T) {
 	})
 }
 
+// holdingFlow runs a step that holds one of the database's connections for
+// two minutes.
+type holdingFlow struct {
+	Key string `json:"key"`
+}
+
+func (h holdingFlow) Handle(run *workflow.Run) error {
+	return run.Do("export", func(ctx context.Context) error {
+		note(h.Key, "export")
+		return holdConnection(ctx)
+	}, workflow.Timeout(5*time.Minute))
+}
+
+func TestARunKeepsItsLeaseWhileStepsHoldEveryConnection(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		createWorkflowTables(t, conn, "")
+		cfg.Workflow.Store = "database"
+		key := noteKey(t)
+		outlastTheLease(t, laravel.Options{Config: cfg, Drivers: databaseDrivers, Workflows: []any{holdingFlow{}}}, func(ctx context.Context) error {
+			for range 3 {
+				if _, err := workflow.Start(ctx, holdingFlow{Key: key}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+
+		if got := noted(key); len(got) != 3 {
+			t.Errorf("the 3 runs' steps ran %d times, want each once", len(got))
+		}
+		if got, err := db.Table("workflow_runs").On(conn).Where("status", "=", "completed").Count(t.Context()); got != 3 || err != nil {
+			t.Errorf("%d runs completed, %v, want 3", got, err)
+		}
+		assertCount(t, conn, "apptest_failed_jobs", 0)
+		assertCount(t, conn, "apptest_jobs", 0)
+	})
+}
+
 // slowFlow runs a step that outlives its timeout, and notes the try it ran
 // as.
 type slowFlow struct {

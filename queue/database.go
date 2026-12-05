@@ -19,18 +19,23 @@ const (
 // reserved_at, available_at, and created_at. Multiple workers can share the
 // table safely, and each job is claimed by only one worker at a time.
 type DatabaseDriver struct {
-	conn  *db.DB
-	table string
+	conn *db.DB
+	// leases is the pool that a worker claims, renews, and settles jobs on,
+	// so the jobs can't keep it from their own reservations by holding all
+	// of conn's connections.
+	leases *db.DB
+	table  string
 }
 
 // NewDatabaseDriver returns a [*DatabaseDriver] that stores jobs in table
-// (typically "jobs") on conn.
+// (typically "jobs") on conn. A worker claims, renews, and settles jobs on
+// conn's [db.DB.Apart] pool.
 func NewDatabaseDriver(conn *db.DB, table string) *DatabaseDriver {
-	if conn != nil {
-		conn = conn.Writer()
+	if conn == nil {
+		return &DatabaseDriver{table: table}
 	}
 
-	return &DatabaseDriver{conn: conn, table: table}
+	return &DatabaseDriver{conn: conn.Writer(), leases: conn.Apart(), table: table}
 }
 
 func (d *DatabaseDriver) row(queue string, payload []byte, available, created time.Time) db.Values {
@@ -129,7 +134,7 @@ func (d *DatabaseDriver) claim(ctx context.Context, id int64, attempts int, now 
 // attempt selects the job's row as long as its attempts are attempts, so a
 // worker whose reservation lapsed and was taken leaves the row alone.
 func (d *DatabaseDriver) attempt(id int64, attempts int) *db.Query {
-	return db.Table(d.table).On(d.conn).Where("id", "=", id).Where("attempts", "=", attempts)
+	return db.Table(d.table).On(d.leases).Where("id", "=", id).Where("attempts", "=", attempts)
 }
 
 // Clear deletes all rows on queue and returns the number of deleted jobs.

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	laravel "go.laravel.com"
@@ -297,7 +298,33 @@ type briefLimitedJob struct{ limitedJob }
 
 func (briefLimitedJob) JobOptions() queue.Options { return queue.Options{RetryFor: 30 * time.Second} }
 
-var testJobs = []any{noteJob{}, retriedJob{}, triedJob{}, waitingJob{}, optionsJob{}, uploadJob{}, slowJob{}, numberJob{}, debouncedJob{}, guardedJob{}, batchNotes{}, chainNotes{}, pollJob{}, limitedJob{}, briefLimitedJob{}}
+// holdingJob holds one of the database's connections for two minutes, and
+// may run twice.
+type holdingJob struct{ Key string }
+
+func (holdingJob) JobOptions() queue.Options {
+	return queue.Options{Tries: 2, Timeout: 5 * time.Minute}
+}
+
+func (j holdingJob) Handle(ctx context.Context) error {
+	note(j.Key, "ran")
+	return holdConnection(ctx)
+}
+
+// holdConnection holds one of the database's connections for two minutes,
+// as a long transaction or a slow cursor does.
+func holdConnection(ctx context.Context) error {
+	for _, err := range db.Cursor[int](ctx, "select 1") {
+		if err != nil {
+			return err
+		}
+		time.Sleep(2 * time.Minute)
+	}
+
+	return nil
+}
+
+var testJobs = []any{noteJob{}, retriedJob{}, triedJob{}, waitingJob{}, optionsJob{}, uploadJob{}, slowJob{}, numberJob{}, debouncedJob{}, guardedJob{}, batchNotes{}, chainNotes{}, pollJob{}, limitedJob{}, briefLimitedJob{}, holdingJob{}}
 
 func queueOptions(cfg *config.Config) laravel.Options {
 	return laravel.Options{Config: cfg, Jobs: testJobs, Drivers: databaseDrivers}
@@ -945,6 +972,77 @@ func TestEachJobRunsOnceWhenWorkersRace(t *testing.T) {
 			t.Errorf("the workers ran %q, want each job once", got)
 		}
 	})
+}
+
+func TestAJobKeepsItsReservationWhileJobsHoldEveryConnection(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		key := noteKey(t)
+		outlastTheLease(t, queueOptions(cfg), func(ctx context.Context) error {
+			_, err := queue.Bulk(ctx, holdingJob{Key: key}, holdingJob{Key: key}, holdingJob{Key: key})
+			return err
+		})
+
+		if got := noted(key); len(got) != 3 {
+			t.Errorf("the 3 jobs ran %d times, want each once", len(got))
+		}
+		assertCount(t, conn, "apptest_failed_jobs", 0)
+		assertCount(t, conn, "apptest_jobs", 0)
+	})
+}
+
+// outlastTheLease runs a worker as busy as its database's pool is large,
+// on the jobs that dispatch queues, which each hold a connection past
+// several heartbeats. Once their leases would have lapsed, another
+// application, as another process is, recovers any workflow run whose
+// lease lapsed and works any job it can.
+func outlastTheLease(t *testing.T, options laravel.Options, dispatch func(ctx context.Context) error) {
+	t.Helper()
+	options.Config.Database.MaxConnections = 3
+
+	synctest.Test(t, func(t *testing.T) {
+		busy, other := bubbledApp(t, options), bubbledApp(t, options)
+		if err := dispatch(busy.Context(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+
+		var working sync.WaitGroup
+		working.Go(func() { call(t, busy, "queue:work", "--stop-when-empty", "--concurrency=3") })
+		time.Sleep(queue.Lease + 30*time.Second)
+		call(t, other, "workflow:recover")
+		call(t, other, "queue:work", "--stop-when-empty")
+		working.Wait()
+	})
+}
+
+// bubbledApp returns an application whose pools belong to the synctest
+// bubble it's made in.
+func bubbledApp(t *testing.T, options laravel.Options) *laravel.App {
+	t.Helper()
+	options.Logger = slog.New(slog.NewTextHandler(t.Output(), nil))
+	app, err := laravel.New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	return app
+}
+
+// call runs a command on app without listening for signals, which a
+// synctest bubble can't.
+func call(t *testing.T, app *laravel.App, args ...string) {
+	var output lockedBuffer
+	if err := app.Call(t.Context(), console.New(nil, &output, &output), args...); err != nil {
+		t.Errorf("%s: %v\n%s", strings.Join(args, " "), err, output.String())
+	}
+}
+
+func assertCount(t *testing.T, conn *db.DB, table string, want int) {
+	t.Helper()
+	if got, err := db.Table(table).On(conn).Count(t.Context()); got != want || err != nil {
+		t.Errorf("%s has %d rows, %v, want %d", table, got, err, want)
+	}
 }
 
 func TestAPausedQueueKeepsItsJobsUntilItContinues(t *testing.T) {

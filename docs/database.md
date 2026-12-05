@@ -121,7 +121,7 @@ Once your application defines named connections, `DB_CONNECTION` may make one of
 DB_CONNECTION=sqlite
 ```
 
-By default, each connection keeps a pool of up to 10 open connections. Under heavy concurrency, you may raise the default connection's pool size with `DB_MAX_CONNECTIONS`, keeping the combined total across every copy of your application below your database server's connection limit:
+By default, each connection keeps a pool of up to 10 open connections. A queue worker uses up to 2 more of its own for its jobs' reservations and its workflow runs' leases, so jobs that hold every pooled connection can't keep it from renewing them. Under heavy concurrency, you may raise the default connection's pool size with `DB_MAX_CONNECTIONS`, keeping the combined total, those 2 included, across every copy of your application below your database server's connection limit:
 
 ```ini
 DB_MAX_CONNECTIONS=25

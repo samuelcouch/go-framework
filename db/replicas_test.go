@@ -175,6 +175,8 @@ func TestReadHostsWithoutAPortKeepTheURLsPort(t *testing.T) {
 
 	want := []string{
 		"postgres://app@primary:6432/app",
+		// The writer's URL opens Apart's pool too.
+		"postgres://app@primary:6432/app",
 		"postgres://app@replica-1:6432/app",
 		"postgres://app@replica-2:7432/app",
 		"postgres://app@[::1]:6432/app",
